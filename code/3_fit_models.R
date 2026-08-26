@@ -11,7 +11,7 @@ source(here("code","getCovs.R"))
 
 pv_locs_sf <- readRDS(here("data","processed","pv_locs_sf.rds"))
 
-pf <- aniMotum::fit_ssm(pv_locs_sf %>% rename(x.sd=x.err,y.sd=y.err), pf=TRUE)
+pf <- suppressMessages(aniMotum::fit_ssm(pv_locs_sf %>% rename(x.sd=x.err,y.sd=y.err), pf=TRUE))
 
 pf$region <- pv_locs_sf$region
 pf$sex <- pv_locs_sf$sex
@@ -177,3 +177,17 @@ plot(fit_pred_east,data=pvDatEast, spatialCovs=covs,maskRast=maskBuff,normalize=
 leaks_east <- maskLeakage(fit_pred_east,mask,level=1,tolerance = 1000)
 
 save(fit_pred_west,fit_pred_cent,fit_pred_east,pvDat,pvDat_full,fit_noNA,par_noNA,lambda_noNA,scaleFactor,pvDat_noNA,wrappedcovs, file="results/aleutians.RData")
+
+predLocs <- NULL
+for(reg in c("west","cent","east")){
+  mod <- get(paste0("fit_pred_",reg))
+  regLocs <- mod$estimates$random$mu$est
+  regLocs$se.mu.x <- mod$estimates$random$mu$se$mu.x
+  regLocs$se.mu.y <- mod$estimates$random$mu$se$mu.y
+  regLocs <- cbind(regLocs,confint(mod,"mu")[,c("mu.x_2.5%", "mu.x_97.5%", "mu.y_2.5%", "mu.y_97.5%")])
+  regLocs$region <- reg
+  regLocs$loc_type <- get(paste0("pvDat",sub("^([a-z])", "\\U\\1", reg, perl = TRUE)))$loc_type
+  predLocs <- rbind(predLocs,regLocs)
+}
+attr(predLocs,"crs") <- st_crs(pv_locs_sf)
+saveRDS(predLocs,file="results/predLocs.rds")
