@@ -71,16 +71,30 @@ points(pvDat$x[which(pvDat$region=="central")],pvDat$y[which(pvDat$region=="cent
 points(pvDat$x[which(pvDat$region=="western")],pvDat$y[which(pvDat$region=="western")],col=5,type="o")
 
 mask <- terra::ifel(covs_buffered$mask == 0, 1, 0)
-maskBuff <- maskBuffer(mask,bufferCells = 0)
+maskBuff <- maskBuffer(mask, bufferCells = 0)
 
 scaleFactor <- 1000
 
-covs <- list(barrier = prepBarrier(maskBuff))
-covs$bathy <- scale(covs_buffered$bathy * maskBuff)
-covs$d2coast <- scale(covs$barrier * maskBuff)
-covs$bathyd2c <- scale(covs_buffered$bathy * covs$barrier * maskBuff)
-raw_slope <- terra::terrain(covs_buffered$bathy, v = "slope", unit = "degrees")
-covs$slope <- scale(terra::ifel(is.na(raw_slope), 0, raw_slope) * maskBuff)
+land_cells <- terra::ifel(mask == 0, 1, NA)
+seal_pts <- terra::vect(as.data.frame(pvDat_noNA), geom = c("x", "y"), crs = terra::crs(mask))
+seal_corridor <- terra::aggregate(terra::buffer(seal_pts, 205000))
+aleutians_land <- terra::mask(land_cells, seal_corridor)
+aleutians_dist <- terra::distance(aleutians_land)
+
+raw_bathy <- terra::ifel(covs_buffered$bathy > 0, 0, covs_buffered$bathy)
+raw_bathyd2c <- raw_bathy * aleutians_dist
+raw_slope <- terra::terrain(raw_bathy, v = "slope", unit = "degrees")
+raw_slope <- terra::ifel(is.na(raw_slope), 0, raw_slope)
+
+covs <- list(
+  bathy    = scale(raw_bathy),
+  d2coast  = scale(aleutians_dist),
+  bathyd2c = scale(raw_bathyd2c),
+  slope    = scale(raw_slope),
+  barrier  = prepBarrier(maskBuff) 
+)
+
+wrappedcovs <- lapply(covs, terra::wrap)
 
 leaks <- maskLeakage(pvDat_noNA,mask,level=1,tolerance=0, coord=c("x","y"))
 
@@ -102,16 +116,25 @@ if (is.factor(pvDat_noNA$id)) {
 }
 
 pvDatWest_noNA <- pvDat_noNA %>% filter(region=="western")
-parWestBest_noNA <- list(psi=3,tau=c(1,1),rho_o=0)
 
 pvDatWest_noNA <- routeTracks(pvDatWest_noNA,maskBuffer(mask,bufferCells = 1))
 prLeaks_noNA <- maskLeakage(pvDatWest_noNA,mask,level=1,tolerance=0, coord=c("mu.x_pr","mu.y_pr"))
 
-fitWest0_noNA <- fitLangevin(pvDatWest_noNA, spatialCovs=covs, par = parWestBest_noNA, scaleFactor = scaleFactor, lambda = 0, barrier = "barrier", silent = TRUE)
-lambdaWest_noNA <- suggestLambda(fitWest0_noNA, max_dt = median((pvDatWest_noNA)$dt))
-fitWest_noNA <- fitLangevin(pvDatWest_noNA, spatialCovs=covs, par = parWestBest_noNA, scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaWest_noNA, silent=TRUE, control=list(trace=1))
-fitWestBest_noNA <- fitWest_noNA
+# remove observations that have such large measurement error that they fall outsite the rasters
+pvDatWest_noNA <- pvDatWest_noNA[-c(1008, 1403, 5856, 6235, 6672, 10054, 12111, 13168, 14606, 15501, 15585, 15983, 16054, 16231, 16677, 16790, 17709, 19944, 20542, 22634, 23109),]
 
+parWest_noNA <- list(beta = c(1.22892937925977, -2.77628585481277, -1.04635650020659,0.489027487398642), 
+                     sigma = 1573.29138267377, 
+                     gamma = 0.535968188637778, 
+                     psi = 3.49115364089658, 
+                     tau = c(8.68727336669028, 8.69622939598962), 
+                     rho_o = 0.127560860243594)
+
+parWest_noNA$mu <- cbind(pvDatWest_noNA$mu.x_pr,pvDatWest_noNA$mu.y_pr)
+
+fitWest0_noNA <- fitLangevin(pvDatWest_noNA, spatialCovs=covs, par = list(psi=3,tau=c(1,1),rho_o=0), scaleFactor = scaleFactor, lambda = 0, barrier = "barrier", silent = TRUE)
+lambdaWest_noNA <- suggestLambda(fitWest0_noNA, max_dt = median((pvDatWest_noNA)$dt))
+fitWest_noNA <- fitLangevin(pvDatWest_noNA, spatialCovs=covs, par = parWest_noNA, scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaWest_noNA, silent=TRUE, initialInner=FALSE, control=list(trace=1))
 
 for(i in 1:250){
   message("Simulation ",i)
@@ -121,8 +144,8 @@ for(i in 1:250){
   #            psi = runif(1,1,5),
   #            tau = runif(2,0.5,2))
   
-  par <- getPar(fitWestBest_noNA)
-  par$beta <- par$beta + rnorm(1,0,1)
+  par <- getPar(fitWest_noNA)
+  par$beta <- par$beta + rnorm(4,0,1)
   par$sigma <- par$sigma + runif(1,-100,100)
   par$gamma <- par$gamma + runif(1,-1,1)
   par$psi <- max(par$psi + runif(1,-1,1),1)
@@ -133,22 +156,21 @@ for(i in 1:250){
   fit <- tryCatch(suppressWarnings(suppressMessages(fitLangevin(pvDatWest_noNA, spatialCovs=covs, par = par, scaleFactor = scaleFactor, initialInner=FALSE, barrier = "barrier", lambda = lambdaWest_noNA, silent=TRUE))),error=function(e) e)
   
   if(!inherits(fit,"error")){
-    if(AIC(fit)<AIC(fitWestBest_noNA)) {
-      fitWestBest_noNA <- fit
-      parWestBest_noNA <- par
-      print(fitWestBest_noNA)
-      print(plot(fitWestBest_noNA,spatialCovs=covs,data=pvDatWest_noNA,maskRast=maskBuff))
-      leaksBest <- maskLeakage(fitWestBest_noNA,mask,level=1,tolerance = 1000)
-      save(fitWestBest_noNA,parWestBest_noNA,lambdaWest_noNA,scaleFactor,pvDatWest_noNA,wrappedcovs, file="western.RData")
+    if(AIC(fit)<AIC(fitWest_noNA)) {
+      fitWest_noNA <- fit
+      parWest_noNA <- par
+      print(fitWest_noNA)
+      print(plot(fitWest_noNA,spatialCovs=covs,data=pvDatWest_noNA,maskRast=maskBuff,normalize=TRUE))
+      leaksBest <- maskLeakage(fitWest_noNA,mask,level=1,tolerance = 1000)
+      save(fitWest_noNA,parWest_noNA,lambdaWest_noNA,scaleFactor,pvDatWest_noNA,wrappedcovs, file="western_new3.RData")
     }
   }
 }
 
 
-plot(fitWestBest_noNA,data=pvDatWest_noNA, spatialCovs=covs,maskRast=maskBuff)+labs(subtitle="Western Aleutians")
-
-wrappedcovs <- lapply(covs,terra::wrap)
-save(fitWestBest_noNA,parWestBest_noNA,lambdaWest_noNA,scaleFactor,pvDatWest_noNA,wrappedcovs, file="western.RData")
+plot(fitWest_noNA,data=pvDatWest_noNA, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE)+labs(subtitle="Western Aleutians")
+print(plot(fitWest_noNA,spatialCovs=covs,data=pvDatWest_noNA,maskRast=maskBuff))
+leaksFit <- maskLeakage(fitWest_noNA,mask,level=1,tolerance = 1000)
 
 pvDatWest <- formatData(data = pf_clean %>% filter(region=="western"), predTimes=predTimes_interp  %>% filter(region=="western"))
 pvDatWest$x <- pvDatWest$x * 1000
@@ -159,19 +181,27 @@ pvDatWest$smin <- pvDatWest$smin * 1000
 pvDatWest <- routeTracks(pvDatWest,maskBuffer(mask,bufferCells = 1))
 prLeaks <- maskLeakage(pvDatWest,mask,level=1,tolerance=0, coord=c("mu.x_pr","mu.y_pr"))
 
-fitWest_pred <- predLangevin(fitWestBest_noNA,data=pvDatWest ,spatialCovs=covs,silent=TRUE,inner.control=list(maxit=1000),max_iter=1000)
-plot(fitWest_pred,data=pvDatWest, spatialCovs=covs,maskRast=maskBuff)+labs(subtitle="Western Aleutians")
+pvDatWest <- pvDatWest[-c(3230, 4401, 19164, 20438, 21962, 34102, 43500, 46724, 52633, 55521, 55805, 58242, 58813, 60041, 64248, 64970, 68358, 76600, 80122, 95804, 97833),]
+
+fitWest_pred <- predLangevin(fitWest_noNA,data=pvDatWest ,spatialCovs=covs, par=list(mu=cbind(pvDatWest$mu.x_pr,pvDatWest$mu.y_pr)), silent=TRUE,inner.control=list(maxit=10000))
+plot(fitWest_pred,data=pvDatWest, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE)+labs(subtitle="Western Aleutians")
 leaksPred <- maskLeakage(fitWest_pred,mask,level=1,tolerance = 1000)
 
-parPred <- getPar(fitWestBest_noNA)
+parPred <- list(beta = c(2.62844394430441, -2.39796959510661, -2.52260375261615, -0.425147681391459), 
+                sigma = 1602.43939696486, 
+                gamma = 0.461956725729485, 
+                psi = 1.95833455411724, 
+                tau = c(7.83410936381921, 10.564678561683), 
+                rho_o = 0.132474777068792)
+
 parPred$mu <- cbind(pvDatWest$mu.x_pr,pvDatWest$mu.y_pr)
-parPred$vel <- NULL
+
 fitPred <- fitLangevin(pvDatWest, spatialCovs=covs, par = parPred, control=list(trace=1), scaleFactor = scaleFactor, initialInner=FALSE, barrier = "barrier", lambda = lambdaWest_noNA, silent=TRUE)
 fitPred
-plot(fitPred,data=pvDatWest, spatialCovs=covs,maskRast=maskBuff)+labs(subtitle="Western Aleutians")
+plot(fitPred,data=pvDatWest, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE)+labs(subtitle="Western Aleutians")
 leaksfitPred <- maskLeakage(fitPred,mask,level=1,tolerance = 1000)
 
-for(i in 1:250){
+for(i in 1:100){
   message("Simulation ",i)
   #par <- list(beta=rnorm(4,0,1),
   #            sigma = runif(1,500,1500),
@@ -180,33 +210,50 @@ for(i in 1:250){
   #            tau = runif(2,0.5,2))
   
   par <- getPar(fitPred)
-  par$beta <- par$beta + rnorm(1,0,1)
+  par$beta <- par$beta + rnorm(4,0,1)
   par$sigma <- par$sigma + runif(1,-100,100)
   par$gamma <- par$gamma + runif(1,-1,1)
   par$psi <- max(par$psi + runif(1,-1,1),1)
   par$tau <- pmax(par$tau + runif(2,-0.5,2),0.5)
+  par$rho_o <- par$rho_o + runif(1,-.2,.2)
   par$mu <- cbind(pvDatWest$mu.x_pr,pvDatWest$mu.y_pr)
   par$vel <- NULL
   
   fit <- tryCatch(suppressWarnings(suppressMessages(fitLangevin(pvDatWest, spatialCovs=covs, par = par, scaleFactor = scaleFactor, initialInner=FALSE, barrier = "barrier", lambda = lambdaWest_noNA, silent=TRUE))),error=function(e) e)
   
   if(!inherits(fit,"error")){
+    print(fit$objective)
     if(AIC(fit)<AIC(fitPred)) {
       fitPred <- fit
-      parWestPred_noNA <- par
+      parPred <- par
       print(fitPred)
-      print(plot(fitPred,spatialCovs=covs,data=pvDatWest,maskRast=maskBuff))
+      print(plot(fitPred,spatialCovs=covs,data=pvDatWest,maskRast=maskBuff,normalize=TRUE))
       leaksBest <- maskLeakage(fitPred,mask,level=1,tolerance = 1000)
-      save(fitWest_pred,fitPred,parWestPred_noNA,pvDatWest,fitWestBest_noNA,parWestBest_noNA,lambdaWest_noNA,scaleFactor,pvDatWest_noNA,wrappedcovs, file="western.RData")
+      save(fitWest_pred,fitPred,parPred,pvDatWest,fitWest_noNA,parWest_noNA,lambdaWest_noNA,scaleFactor,pvDatWest_noNA,wrappedcovs, file="western_new3.RData")
+      
+      rm(fit)
+      
+      par <- getPar(fitWest_noNA)
+      par$mu <- getPar(fitPred)$mu
+      par$vel <- getPar(fitPred)$vel
+      
+      fit <- predLangevin(fitWest_noNA,data=pvDatWest ,spatialCovs=covs, par=par, silent=TRUE,inner.control=list(maxit=10000))
+      
+      if(!inherits(fit,"error")){
+        print(fit$objective)
+        if(AIC(fit)<AIC(fitWest_pred)) {
+          fitWest_pred <- fit
+          parWest_pred <- par
+          print(fitWest_pred)
+          print(plot(fitWest_pred,spatialCovs=covs,data=pvDatWest,maskRast=maskBuff,normalize=TRUE))
+          leaksBest <- maskLeakage(fitWest_pred,mask,level=1,tolerance = 1000)
+          save(fitWest_pred,fitPred,parPred,pvDatWest,fitWest_noNA,parWest_noNA,lambdaWest_noNA,scaleFactor,pvDatWest_noNA,wrappedcovs, file="western_new3.RData")
+        }
+      }
+      rm(fit)
     }
   }
 }
 
-
-par <- getPar(fitWestBest_noNA)
-par$mu <- parPred$mu
-par$vel <- parPred$vel
-
-fit <- fitLangevin(pvDatWest_noNA, spatialCovs=covs, par = parPred, control=list(trace=1), scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaWest_noNA, silent=TRUE)
-
-res <- residuals(fitWest_pred,data=pvDatWest,spatialCovs=covs)
+res <- residuals(fitPred,data=pvDatWest,spatialCovs=covs)
+plot(res)

@@ -3,7 +3,7 @@ library(terra)
 
 # 1. Extract the distance to coast for every observation
 coords <- cbind(pvDatEast_noNA$x, pvDatEast_noNA$y)
-pvDatEast_noNA$d2c <- terra::extract(covs$d2coast, coords)[, 1] 
+pvDatEast_noNA$d2c <- terra::extract(covs$barrier, coords)[, 1] 
 
 # 2. Summarize the maximum distance to coast for each individual seal
 track_summary <- pvDatEast_noNA %>%
@@ -21,7 +21,7 @@ track_summary <- pvDatEast_noNA %>%
 print(track_summary, n = 30)
 
 # 3. Set your manual distance threshold.
-dist_cutoff <- -0.8
+dist_cutoff <- 82000
 
 # Create clear labels based on the cutoff
 track_summary$behavior <- ifelse(track_summary$max_d2c > dist_cutoff, "Offshore", "Coastal")

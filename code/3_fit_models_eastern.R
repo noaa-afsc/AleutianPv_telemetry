@@ -71,17 +71,30 @@ points(pvDat$x[which(pvDat$region=="central")],pvDat$y[which(pvDat$region=="cent
 points(pvDat$x[which(pvDat$region=="western")],pvDat$y[which(pvDat$region=="western")],col=5,type="o")
 
 mask <- terra::ifel(covs_buffered$mask == 0, 1, 0)
-maskBuff <- maskBuffer(mask,bufferCells = 0)
+maskBuff <- maskBuffer(mask, bufferCells = 0)
 
 scaleFactor <- 1000
 
-covs <- list(barrier = prepBarrier(maskBuff))
-covs$bathy <- scale(covs_buffered$bathy * maskBuff)
-covs$d2coast <- scale(covs$barrier * maskBuff)
-covs$bathyd2c <- scale(covs_buffered$bathy * covs$barrier * maskBuff)
-raw_slope <- terra::terrain(covs_buffered$bathy, v = "slope", unit = "degrees")
-covs$slope <- scale(terra::ifel(is.na(raw_slope), 0, raw_slope) * maskBuff)
-wrappedcovs <- lapply(covs,terra::wrap)
+land_cells <- terra::ifel(mask == 0, 1, NA)
+seal_pts <- terra::vect(as.data.frame(pvDat_noNA), geom = c("x", "y"), crs = terra::crs(mask))
+seal_corridor <- terra::aggregate(terra::buffer(seal_pts, 205000))
+aleutians_land <- terra::mask(land_cells, seal_corridor)
+aleutians_dist <- terra::distance(aleutians_land)
+
+raw_bathy <- terra::ifel(covs_buffered$bathy > 0, 0, covs_buffered$bathy)
+raw_bathyd2c <- raw_bathy * aleutians_dist
+raw_slope <- terra::terrain(raw_bathy, v = "slope", unit = "degrees")
+raw_slope <- terra::ifel(is.na(raw_slope), 0, raw_slope)
+
+covs <- list(
+  bathy    = scale(raw_bathy),
+  d2coast  = scale(aleutians_dist),
+  bathyd2c = scale(raw_bathyd2c),
+  slope    = scale(raw_slope),
+  barrier  = prepBarrier(maskBuff) 
+)
+
+wrappedcovs <- lapply(covs, terra::wrap)
 
 leaks <- maskLeakage(pvDat_noNA,mask,level=1,tolerance=0, coord=c("x","y"))
 
@@ -110,13 +123,15 @@ prLeaks <- maskLeakage(pvDatEast_noNA,mask,level=1,tolerance=0, coord=c("mu.x_pr
 
 source("code/splitEast.R")
 
+pvDatEast_noNA <- pvDatEast_noNA[-c(115, 2182, 3242, 7136, 7378, 9274, 9915, 9916, 12484, 16007, 16169, 22299, 24967, 25119, 25176, 25219, 25242, 29968, 30170, 30175, 30572),]
+
 fitEast0_noNA <- fitLangevin(pvDatEast_noNA, spatialCovs=covs, par = parEastBest_noNA, scaleFactor = scaleFactor, lambda = 0, barrier = "barrier", silent = TRUE)
 lambdaEast_noNA <- suggestLambda(fitEast0_noNA, max_dt = median((pvDatEast_noNA)$dt))
-fitEast_noNA <- fitLangevin(pvDatEast_noNA, spatialCovs=covs, par = parEastBest_noNA, scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaEast_noNA, silent=TRUE, control=list(trace=1))
+fitEast_noNA <- fitLangevin(pvDatEast_noNA, spatialCovs=covs, par = getPar(fitEast0_noNA), scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaEast_noNA, silent=TRUE, initialInner=FALSE, polishOptim=TRUE,control=list(trace=1))
 fitEastBest_noNA <- fitEast_noNA
 
 
-for(i in 1:250){
+for(i in 1:100){
   message("Simulation ",i)
   #par <- list(beta=rnorm(4,0,1),
   #            sigma = runif(1,500,1500),
@@ -126,7 +141,7 @@ for(i in 1:250){
   #            rho_o = runif(1,-.2,.2))
   
   par <- getPar(fitEastBest_noNA)
-  par$beta <- par$beta + rnorm(1,0,1)
+  par$beta <- par$beta + rnorm(4,0,1)
   par$sigma <- par$sigma + runif(1,-100,100)
   par$gamma <- par$gamma + runif(1,-1,1)
   par$psi <- max(par$psi + runif(1,-1,1),1)
@@ -143,7 +158,7 @@ for(i in 1:250){
       print(fitEastBest_noNA)
       print(plot(fitEastBest_noNA,spatialCovs=covs,data=pvDatEast_noNA,maskRast=maskBuff))
       leaksBest <- maskLeakage(fitEastBest_noNA,mask,level=1,tolerance = 1000)
-      save(fitEastBest_noNA,parEastBest_noNA,lambdaEast_noNA,scaleFactor,pvDatEast_noNA, wrappedcovs, file="eastern.RData")
+      save(fitEastBest_noNA,parEastBest_noNA,lambdaEast_noNA,scaleFactor,pvDatEast_noNA, wrappedcovs, file="eastern_new.RData")
     }
   }
 }
@@ -154,11 +169,11 @@ parEastCoastBest_noNA <- list(psi=1,tau=c(1,1),rho_o=0)
 
 fitEastCoast0_noNA <- fitLangevin(pvDatEastCoast_noNA, spatialCovs=covs, par = parEastCoastBest_noNA, scaleFactor = scaleFactor, lambda = 0, barrier = "barrier", silent = TRUE)
 lambdaEastCoast_noNA <- suggestLambda(fitEastCoast0_noNA, max_dt = median((pvDatEastCoast_noNA)$dt))
-fitEastCoast_noNA <- fitLangevin(pvDatEastCoast_noNA, spatialCovs=covs, par = parEastCoastBest_noNA, scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaEastCoast_noNA, silent=TRUE)
+fitEastCoast_noNA <- fitLangevin(pvDatEastCoast_noNA, spatialCovs=covs, par = parEastCoastBest_noNA, scaleFactor = scaleFactor, barrier = "barrier", lambda = lambdaEastCoast_noNA, silent=TRUE, control=list(trace=1))
 fitEastCoastBest_noNA <- fitEastCoast_noNA
 
 
-for(i in 1:250){
+for(i in 1:100){
   message("Simulation ",i)
   #par <- list(beta=rnorm(4,0,1),
   #            sigma = runif(1,500,1500),
@@ -185,7 +200,7 @@ for(i in 1:250){
       print(fitEastCoastBest_noNA)
       print(plot(fitEastCoastBest_noNA,spatialCovs=covs,data=pvDatEastCoast_noNA,maskRast=maskBuff))
       leaksBest <- maskLeakage(fitEastCoastBest_noNA,mask,level=1,tolerance = 1000)
-      save(fitEastCoastBest_noNA,parEastCoastBest_noNA,lambdaEastCoast_noNA,scaleFactor,pvDatEastCoast_noNA, wrappedcovs, file="easternCoastal.RData")
+      save(fitEastCoastBest_noNA,parEastCoastBest_noNA,lambdaEastCoast_noNA,scaleFactor,pvDatEastCoast_noNA, wrappedcovs, file="easternCoastal_new.RData")
     }
   }
 }
