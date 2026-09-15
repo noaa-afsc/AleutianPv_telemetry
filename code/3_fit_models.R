@@ -176,7 +176,7 @@ fit_pred_east <- predLangevin(fit_noNA,data=pvDatEast,spatialCovs=covs,par=list(
 plot(fit_pred_east,data=pvDatEast, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE) + labs(subtitle="Eastern Aleutians") + geom_point(aes(x=mu.x,y=mu.y),data=fit_pred_east$estimates$random$mu$est[eastDive,])
 leaks_east <- maskLeakage(fit_pred_east,mask,level=1,tolerance = 1000)
 
-save(fit_pred_west,fit_pred_cent,fit_pred_east,pvDat,pvDat_full,fit_noNA,par_noNA,lambda_noNA,scaleFactor,pvDat_noNA,wrappedcovs, file="results/aleutians.RData")
+save(fit_pred_west,fit_pred_cent,fit_pred_east,pvDat,pvDat_full,fit_noNA,par_noNA,lambda_noNA,fit0_noNA,scaleFactor,pvDat_noNA,wrappedcovs, file="results/aleutians.RData")
 
 predLocs <- NULL
 for(reg in c("west","cent","east")){
