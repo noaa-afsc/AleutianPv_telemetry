@@ -133,7 +133,9 @@ par_noNA <- list(beta=c(-0.7513685, -0.1047316,  0.5002575,  0.3002977),
 par_noNA$mu <- cbind(pvDat_noNA$mu.x_pr,pvDat_noNA$mu.y_pr)
 
 fit_noNA <- fitLangevin(pvDat_noNA, spatialCovs=covs, par = par_noNA, scaleFactor = scaleFactor, barrier = "barrier", lambda = lambda_noNA, silent=TRUE, initialInner=FALSE, control=list(trace=1))
+pdf("results/UD.pdf")
 plot(fit_noNA,spatialCovs=covs,data=pvDat_noNA,maskRast=maskBuff,normalize=TRUE)
+dev.off()
 leaksBest <- maskLeakage(fit_noNA,mask,level=1,tolerance = 1000)
 
 pvDat <- formatData(data = pf_clean, predTimes=predTimes_interp)
@@ -161,19 +163,25 @@ pvDat_full <- pvDat[-c(66392, 191927, 278841, 361136, 387799, 391890, 396876, 43
 pvDatWest <- pvDat_full %>% filter(region=="western")
 westDive <- which(pvDatWest$loc_type=="dive")
 fit_pred_west <- predLangevin(fit_noNA,data=pvDatWest,spatialCovs=covs,par=list(mu=as.matrix(pvDatWest %>% select(mu.x_pr,mu.y_pr))),silent=TRUE,inner.control=list(maxit=1000))
+pdf("results/UD_west.pdf")
 plot(fit_pred_west,data=pvDatWest, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE) + labs(subtitle="Western Aleutians") + geom_point(aes(x=mu.x,y=mu.y),data=fit_pred_west$estimates$random$mu$est[westDive,])
+dev.off()
 leaks_west <- maskLeakage(fit_pred_west,mask,level=1,tolerance = 1000)
 
 pvDatCent <- pvDat_full %>% filter(region=="central")
 centDive <- which(pvDatCent$loc_type=="dive")
 fit_pred_cent <- predLangevin(fit_noNA,data=pvDatCent,spatialCovs=covs,par=list(mu=as.matrix(pvDatCent %>% select(mu.x_pr,mu.y_pr))),silent=TRUE,inner.control=list(maxit=1000))
+pdf("results/UD_cent.pdf")
 plot(fit_pred_cent,data=pvDatCent, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE) + labs(subtitle="Central Aleutians")+ geom_point(aes(x=mu.x,y=mu.y),data=fit_pred_cent$estimates$random$mu$est[centDive,])
+dev.off()
 leaks_cent <- maskLeakage(fit_pred_cent,mask,level=1,tolerance = 1000)
 
 pvDatEast <- pvDat_full %>% filter(region=="eastern")
 eastDive <- which(pvDatEast$loc_type=="dive")
 fit_pred_east <- predLangevin(fit_noNA,data=pvDatEast,spatialCovs=covs,par=list(mu=as.matrix(pvDatEast %>% select(mu.x_pr,mu.y_pr))),silent=TRUE,inner.control=list(maxit=1000))
+pdf("results/UD_east.pdf")
 plot(fit_pred_east,data=pvDatEast, spatialCovs=covs,maskRast=maskBuff,normalize=TRUE) + labs(subtitle="Eastern Aleutians") + geom_point(aes(x=mu.x,y=mu.y),data=fit_pred_east$estimates$random$mu$est[eastDive,])
+dev.off()
 leaks_east <- maskLeakage(fit_pred_east,mask,level=1,tolerance = 1000)
 
 save(fit_pred_west,fit_pred_cent,fit_pred_east,pvDat,pvDat_full,fit_noNA,par_noNA,lambda_noNA,fit0_noNA,scaleFactor,pvDat_noNA,wrappedcovs, file="results/aleutians.RData")
