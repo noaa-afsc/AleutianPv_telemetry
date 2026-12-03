@@ -90,7 +90,8 @@ land <- st_collection_extract(land[!st_is_empty(land), ], "POLYGON")
 
 # harbour seals haul out, so the barrier wall (barrier = 0) is moved 'haulout' m inland of the GSHHG shoreline by
 # adding it to the exact signed distance (m) from each cell centre to the coastline (positive at sea, negative on
-# land). barrier is then the distance to that wall: >= haulout in every water cell, 0 to haulout just inland
+# land). barrier is then the distance to that wall: >= haulout in every water cell, 0 to haulout just inland.
+# Arithmetic drops the "barLangevin" attribute that marks the signed distance field, so it is set again
 haulout <- 500
 barrier <- prepBarrier(land, template = covs_buffered$bathy, restricted = TRUE) + haulout
 attr(barrier, "barLangevin") <- TRUE
@@ -108,7 +109,8 @@ for (r in names(regionCol)) {
   points(pvDat_noNA$x[i], pvDat_noNA$y[i], col = regionCol[[r]], pch = ".")
 }
 
-# habitat layers (centred and scaled): depth, distance to the barrier wall, their product, and seafloor slope
+# habitat layers (centred and scaled): depth, distance to the barrier wall, their product, and seafloor slope.
+# spatialCovs holds the habitat layers only; the barrier is given separately with 'barrier'
 raw_bathy <- covs_buffered$bathy
 raw_slope <- terra::terrain(raw_bathy, v = "slope", unit = "degrees")
 raw_slope <- ifel(is.na(raw_slope), 0, raw_slope)
@@ -117,10 +119,9 @@ spatialCovs <- list(
   bathy    = scale(raw_bathy),
   d2c      = scale(barrier),
   bathyd2c = scale(raw_bathy * barrier),
-  slope    = scale(raw_slope),
-  barrier  = barrier
+  slope    = scale(raw_slope)
 )
-for (n in setdiff(names(spatialCovs), "barrier")) names(spatialCovs[[n]]) <- n
+for (n in names(spatialCovs)) names(spatialCovs[[n]]) <- n
 wrappedSpatialCovs <- lapply(spatialCovs, terra::wrap)
 
 # fixes < 1 min after the previous one get dt = 0: they share the previous fix's latent state (fitLangevin maps
@@ -180,16 +181,15 @@ spatialCovs_s <- list(
   bathy    = scale_water(bathy_s, mask),
   d2c      = if (smoothD2c) scale_water(smooth_water(barrier, smoothSD, mask), mask) else spatialCovs$d2c,
   bathyd2c = scale_water(bathy_s * barrier, mask),
-  slope    = scale_water(slope_s, mask),
-  barrier  = barrier
+  slope    = scale_water(slope_s, mask)
 )
-for (n in setdiff(names(spatialCovs_s), "barrier")) names(spatialCovs_s[[n]]) <- n
+for (n in names(spatialCovs_s)) names(spatialCovs_s[[n]]) <- n
 attr(spatialCovs_s, "smooth_sd") <- smoothSD
 spatialCovs_water <- spatialCovs_s
 # all-cell smoothing (as in the first fits): it fitted every region better than the water-only version (lower
 # objective with fewer fixes removed). Near the coast the smoothed depth, slope and d2c take in land values, so
 # they also describe how close a cell is to land
-if (!waterOnly) spatialCovs_s <- smoothCovs(spatialCovs, sd = smoothSD, barrier = "barrier")
+if (!waterOnly) spatialCovs_s <- smoothCovs(spatialCovs, sd = smoothSD)   # every layer of spatialCovs is a habitat layer
 
 # starting path: each animal routed around land as one track, then the rows get their segment ids back. Routing
 # each short segment on its own leaves more of the starting path on land, because pathroutr cannot route a
@@ -206,22 +206,23 @@ routeAnimals <- function(dat, maskRast) {
   out
 }
 
-# steps 1-4 with the layers 'covs'
+# steps 1-4 with the habitat layers 'covs' and the barrier 'barrier'
 fit_region <- function(dat, covs = spatialCovs) {
-  # 1. pilot fit without the barrier
+  # 1. pilot fit without the barrier force (lambda = 0). The barrier is still given: it is stored in the pilot,
+  #    and chooseLambda needs a fit with a barrier
   par0 <- obsPar; par0$mu <- cbind(dat$mu.x_pr, dat$mu.y_pr)
-  pilot <- fitLangevin(dat, spatialCovs = covs, barrier = "barrier", lambda = 0, par = par0,
+  pilot <- fitLangevin(dat, spatialCovs = covs, barrier = barrier, lambda = 0, par = par0,
                        scaleFactor = scaleFactor, inner.control = innerControl, calcSE = FALSE, ncores = ncores,
                        control = list(iter.max = 150, eval.max = 300))
   # 2. fixes deep inside the barrier
-  dat <- trimTracks(dat, barrier = covs$barrier, minSupport = minSupport, obsError = pilot)
-  # 3. lambda
+  dat <- trimTracks(dat, barrier = barrier, minSupport = minSupport, obsError = pilot)
+  # 3. lambda (the barrier is taken from the pilot)
   cl <- chooseLambda(pilot, dat, covs, ncores = ncores)
   # 4. fit (fold guard, beta from 0: the pilot's betas without the barrier are not a good start), then fixFolds
   par1 <- getPar(pilot); par1$beta[] <- 0
   par1$mu <- cbind(dat$mu.x_pr, dat$mu.y_pr); par1$vel <- NULL; par1$lambda <- NULL
   rm(pilot); invisible(gc())
-  fit <- fitLangevin(dat, spatialCovs = covs, barrier = "barrier", lambda = cl$lambda, par = par1,
+  fit <- fitLangevin(dat, spatialCovs = covs, barrier = barrier, lambda = cl$lambda, par = par1,
                      scaleFactor = scaleFactor, inner.control = innerControl, ncores = ncores, foldGuard = TRUE,
                      control = list(iter.max = 1000, eval.max = 2000))
   res <- fixFolds(fit, dat, covs, maxRounds = 40, maxDropFrac = 0.02, ncores = ncores, minSupport = minSupport)
@@ -248,7 +249,7 @@ fit_region_fallback <- function(dat) {
   resSmooth
 }
 
-# the covariates a result was fitted with (for getUD, maskLeakage, predDives)
+# the habitat covariates a result was fitted with (for getUD, plot, predLangevin; the barrier comes from the fit)
 covsUsed <- function(res) if (res$smooth_sd > 0) spatialCovs_s else spatialCovs
 
 # the data of a region (all regions: region = NULL), starting path routed around land
@@ -313,8 +314,10 @@ fitAll <- resAll$fit
 fitAll
 mapAll <- map_region(resAll)
 
-# smoothed layers (needed again for getUD/predDives of the regions fitted with them)
+# smoothed layers (needed again for getUD/predLangevin of the regions fitted with them) and the barrier (also in
+# each fit, as res$fit$barrier; needed only to fit again)
 saveRDS(lapply(spatialCovs_s, terra::wrap), here("results","spatialCovs_s.rds"))
+saveRDS(terra::wrap(barrier), here("results","barrier.rds"))
 
 # ----------------------------------------- summary -------------------------------------------
 resComb <- list(western = resWest, central = resCent, eastern = resEast, all = resAll)
@@ -328,4 +331,3 @@ do.call(rbind, lapply(names(resComb), function(reg) {
                                                                 names(r$check$checks) %in% problemChecks],
                                         collapse = ", "))
 }))
-
